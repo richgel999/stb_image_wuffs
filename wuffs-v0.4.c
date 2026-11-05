@@ -71,15 +71,15 @@ extern "C" {
 // each major.minor branch, the commit count should increase monotonically.
 //
 // WUFFS_VERSION was overridden by "wuffs gen -version" based on revision
-// 0d8b52336e4c5a27d885f62bc8c4be996a024d70 committed on 2026-10-20.
+// b36a81d3352604fee1fee3661f39909706b1b966 committed on 2026-11-02.
 #define WUFFS_VERSION 0x000040000
 #define WUFFS_VERSION_MAJOR 0
 #define WUFFS_VERSION_MINOR 4
 #define WUFFS_VERSION_PATCH 0
-#define WUFFS_VERSION_PRE_RELEASE_LABEL "alpha.12"
-#define WUFFS_VERSION_BUILD_METADATA_COMMIT_COUNT 4048
-#define WUFFS_VERSION_BUILD_METADATA_COMMIT_DATE 20261020
-#define WUFFS_VERSION_STRING "0.4.0-alpha.12+4048.20261020"
+#define WUFFS_VERSION_PRE_RELEASE_LABEL "alpha.12.latest"
+#define WUFFS_VERSION_BUILD_METADATA_COMMIT_COUNT 4065
+#define WUFFS_VERSION_BUILD_METADATA_COMMIT_DATE 20261102
+#define WUFFS_VERSION_STRING "0.4.0-alpha.12.latest+4065.20261102"
 
 // ---------------- Private Implementation Macros Re-definition Check
 
@@ -595,6 +595,7 @@ extern const char wuffs_base__suspension__short_read[];
 extern const char wuffs_base__suspension__short_workbuf[];
 extern const char wuffs_base__suspension__short_write[];
 extern const char wuffs_base__error__bad_i_o_position[];
+extern const char wuffs_base__error__bad_argument_length_too_long[];
 extern const char wuffs_base__error__bad_argument_length_too_short[];
 extern const char wuffs_base__error__bad_argument[];
 extern const char wuffs_base__error__bad_call_sequence[];
@@ -6478,6 +6479,14 @@ wuffs_base__pixel_swizzler::swizzle_interleaved_from_slice(
 #endif  // __cplusplus
 
 // ---------------- String Conversions
+
+// WUFFS_BASE__PARSE_NUMBER_XXX__SLICE_LEN_MAX_INCL is the largest acceptible
+// length for the wuffs_base__parse_number_xxx functions' slice argument.
+//
+// It equals ((1 << 20) - 1), which is one less than 1 MiB.
+#define WUFFS_BASE__PARSE_NUMBER_XXX__SLICE_LEN_MAX_INCL 0xFFFFF
+
+// --------
 
 // Options (bitwise or'ed together) for wuffs_base__parse_number_xxx
 // functions. The XXX options apply to both integer and floating point. The FXX
@@ -12667,11 +12676,6 @@ wuffs_lzw__decoder__transform_io(
     wuffs_base__io_buffer* a_src,
     wuffs_base__slice_u8 a_workbuf);
 
-WUFFS_BASE__GENERATED_C_CODE
-WUFFS_BASE__MAYBE_STATIC wuffs_base__slice_u8
-wuffs_lzw__decoder__flush(
-    wuffs_lzw__decoder* self);
-
 #ifdef __cplusplus
 }  // extern "C"
 #endif
@@ -12814,11 +12818,6 @@ struct wuffs_lzw__decoder__struct {
       wuffs_base__io_buffer* a_src,
       wuffs_base__slice_u8 a_workbuf) {
     return wuffs_lzw__decoder__transform_io(this, a_dst, a_src, a_workbuf);
-  }
-
-  inline wuffs_base__slice_u8
-  flush() {
-    return wuffs_lzw__decoder__flush(this);
   }
 
 #endif  // __cplusplus
@@ -19507,6 +19506,7 @@ const char wuffs_base__suspension__short_read[] = "$base: short read";
 const char wuffs_base__suspension__short_workbuf[] = "$base: short workbuf";
 const char wuffs_base__suspension__short_write[] = "$base: short write";
 const char wuffs_base__error__bad_i_o_position[] = "#base: bad I/O position";
+const char wuffs_base__error__bad_argument_length_too_long[] = "#base: bad argument (length too long)";
 const char wuffs_base__error__bad_argument_length_too_short[] = "#base: bad argument (length too short)";
 const char wuffs_base__error__bad_argument[] = "#base: bad argument";
 const char wuffs_base__error__bad_call_sequence[] = "#base: bad call sequence";
@@ -21823,9 +21823,15 @@ after_exp:
       p++;
     }
 
+    // (1 << 24) is both smaller than ((INT32_MAX - 9) / 10) and larger than
+    // ((WUFFS_BASE__PARSE_NUMBER_XXX__SLICE_LEN_MAX_INCL * 10) + 9).
+    //
+    // dp's magnitude is at most s.len, and so at most
+    // WUFFS_BASE__PARSE_NUMBER_XXX__SLICE_LEN_MAX_INCL. Any exp outside
+    // ±exp_large gives the same (infinite or zero) result.
+    const int32_t exp_large =  1 << 24;
+
     int32_t exp = 0;
-    const int32_t exp_large = WUFFS_PRIVATE_IMPL__HPD__DECIMAL_POINT__RANGE +
-                              WUFFS_PRIVATE_IMPL__HPD__DIGITS_PRECISION;
     bool saw_exp_digits = false;
     for (; p < q; p++) {
       if ((*p == '_') &&
@@ -22882,6 +22888,12 @@ wuffs_base__parse_number_f64(wuffs_base__slice_u8 s, uint32_t options) {
     // As the pointer p walks the contents, it's faster to repeatedly check "is
     // *p a valid digit" than "is p within bounds and *p a valid digit".
     if (s.len >= 256) {
+      if (s.len > WUFFS_BASE__PARSE_NUMBER_XXX__SLICE_LEN_MAX_INCL) {
+        wuffs_base__result_f64 ret;
+        ret.status.repr = wuffs_base__error__bad_argument_length_too_long;
+        ret.value = 0;
+        return ret;
+      }
       goto fallback;
     }
     uint8_t z[256];
@@ -23542,6 +23554,13 @@ fail_out_of_bounds:
 
 WUFFS_BASE__MAYBE_STATIC wuffs_base__result_u64  //
 wuffs_base__parse_number_u64(wuffs_base__slice_u8 s, uint32_t options) {
+  if (s.len > WUFFS_BASE__PARSE_NUMBER_XXX__SLICE_LEN_MAX_INCL) {
+    wuffs_base__result_u64 ret;
+    ret.status.repr = wuffs_base__error__bad_argument_length_too_long;
+    ret.value = 0;
+    return ret;
+  }
+
   uint8_t* p = s.ptr;
   uint8_t* q = s.ptr + s.len;
 
@@ -44344,6 +44363,11 @@ wuffs_deflate__decoder__init_huff(
     v_i += 1u;
   }
   if ((((uint32_t)(v_counts[0u])) + a_n_codes0) == a_n_codes1) {
+    if ((v_counts[0u] == 1u) && (a_which == 1u)) {
+      self->private_impl.f_n_huffs_bits[1u] = 0u;
+      self->private_data.f_huffs[1u][0u] = (WUFFS_DEFLATE__DCODE_MAGIC_NUMBERS[31u] | 1u);
+      return wuffs_base__make_status(NULL);
+    }
     return wuffs_base__make_status(wuffs_deflate__error__no_huffman_codes);
   }
   v_remaining = 1u;
@@ -66820,32 +66844,6 @@ wuffs_lzw__decoder__write_to(
   }
 
   return status;
-}
-
-// -------- func lzw.decoder.flush
-
-WUFFS_BASE__GENERATED_C_CODE
-WUFFS_BASE__MAYBE_STATIC wuffs_base__slice_u8
-wuffs_lzw__decoder__flush(
-    wuffs_lzw__decoder* self) {
-  if (!self) {
-    return wuffs_base__empty_slice_u8();
-  }
-  if (self->private_impl.magic != WUFFS_BASE__MAGIC) {
-    return wuffs_base__empty_slice_u8();
-  }
-
-  uint32_t v_ri = 0;
-  uint32_t v_wi = 0;
-
-  v_ri = self->private_impl.f_output_ri;
-  v_wi = self->private_impl.f_output_wi;
-  self->private_impl.f_output_ri = 0u;
-  self->private_impl.f_output_wi = 0u;
-  if (v_ri <= v_wi) {
-    return wuffs_base__make_slice_u8_ij(self->private_data.f_output, v_ri, v_wi);
-  }
-  return wuffs_base__make_slice_u8(self->private_data.f_output, 0);
 }
 
 #endif  // !defined(WUFFS_CONFIG__MODULES) || defined(WUFFS_CONFIG__MODULE__LZW)
